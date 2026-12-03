@@ -4,7 +4,7 @@ import { updateTag } from "next/cache";
 import { clearConnection } from "@/lib/google-business";
 import { GOOGLE_REVIEWS_TAG } from "@/lib/google-reviews";
 import { redirect } from "next/navigation";
-import { adminConfigured, endSession, passwordMatches, requireAdmin, startSession } from "@/lib/admin-auth";
+import { endSession, passwordMatches, passwordSignInEnabled, requireAdmin, startSession } from "@/lib/admin-auth";
 import { z } from "zod";
 import { LookupError, MLS_PATTERN, agentListingKeys, lookupListing, sampleListing, slugFor } from "@/lib/listings/proptx";
 import { savePhoto } from "@/lib/listings/photos";
@@ -19,8 +19,8 @@ export type AdminFormState = {
 };
 
 export async function login(_prev: AdminFormState, formData: FormData): Promise<AdminFormState> {
-  if (!adminConfigured()) {
-    return { status: "error", message: "Admin sign-in isn’t set up yet. Add ADMIN_PASSWORD and ADMIN_SESSION_SECRET." };
+  if (!passwordSignInEnabled()) {
+    return { status: "error", message: "Password sign-in is turned off. Use “Sign in with Google”." };
   }
   const password = String(formData.get("password") ?? "");
   if (!passwordMatches(password)) {
