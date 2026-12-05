@@ -1,13 +1,13 @@
 import "server-only";
 
 /**
- * Address autocomplete for the admin "add a listing by hand" form, using Google's Places API (New):
+ * Address autocomplete (the admin "add a listing by hand" form and the public home evaluation form), using Google’s Places API (New):
  * Autocomplete for suggestions while typing, then Place Details for the chosen address's parts.
  * https://developers.google.com/maps/documentation/places/web-service/place-autocomplete
  *
  * Uses the same GOOGLE_PLACES_API_KEY as the Google reviews, called from the server so the key never
  * reaches the browser. A session token groups one typing session with its final lookup, which Google
- * bills as a single session. Admin-only use stays well inside Google's free monthly allowance.
+ * bills as a single session. Public use is rate-limited in app/actions/address.ts.
  */
 
 export type AddressSuggestion = { placeId: string; main: string; secondary: string };

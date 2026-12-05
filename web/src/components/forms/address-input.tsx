@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
-import { lookupAddressDetails, lookupAddressSuggestions } from "@/app/actions/admin";
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from "react";
 
 type Suggestion = { placeId: string; main: string; secondary: string };
+/** Server Functions that ask Google (admin-only ones for the admin, rate-limited public ones for visitors). */
+export type AddressLookup = {
+  suggest: (input: string, sessionToken: string) => Promise<Suggestion[]>;
+  details: (placeId: string, sessionToken: string) => Promise<PickedAddress | null>;
+};
 export type PickedAddress = { street: string; city: string; postalCode: string | null };
 
 const newSession = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Date.now()));
@@ -17,11 +21,13 @@ export function AddressInput({
   defaultValue,
   className,
   onPick,
+  lookup,
   inputProps,
 }: {
   defaultValue: string;
   className: string;
   onPick: (address: PickedAddress) => void;
+  lookup: AddressLookup;
   inputProps?: InputHTMLAttributes<HTMLInputElement>;
 }) {
   const [value, setValue] = useState(defaultValue);
@@ -33,6 +39,7 @@ export function AddressInput({
   const timer = useRef(0);
   const latest = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
@@ -53,7 +60,7 @@ export function AddressInput({
     // Wait for a pause in typing before asking Google.
     timer.current = window.setTimeout(async () => {
       const ticket = ++latest.current;
-      const found = await lookupAddressSuggestions(text, session.current);
+      const found = await lookup.suggest(text, session.current);
       if (ticket !== latest.current) return; // a newer search has started
       setSuggestions(found);
       setHighlight(-1);
@@ -64,7 +71,7 @@ export function AddressInput({
   const pick = async (s: Suggestion) => {
     setOpen(false);
     setFilling(true);
-    const parts = await lookupAddressDetails(s.placeId, session.current);
+    const parts = await lookup.details(s.placeId, session.current);
     setFilling(false);
     session.current = newSession(); // the next address is a new session
     if (!parts) {
@@ -84,8 +91,8 @@ export function AddressInput({
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"
-        aria-controls="m-street-suggestions"
-        aria-activedescendant={open && highlight >= 0 ? `m-street-s${highlight}` : undefined}
+        aria-controls={listId}
+        aria-activedescendant={open && highlight >= 0 ? `${listId}-${highlight}` : undefined}
         onChange={(e) => {
           setValue(e.target.value);
           search(e.target.value);
@@ -111,9 +118,9 @@ export function AddressInput({
       {filling && <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-muted">Filling in…</span>}
       {open && (
         <div className="absolute inset-x-0 top-full z-30 mt-1 border border-cloud-400 bg-white shadow-[0_18px_40px_-20px_rgba(10,29,40,0.5)]">
-          <ul id="m-street-suggestions" role="listbox" aria-label="Matching addresses">
+          <ul id={listId} role="listbox" aria-label="Matching addresses">
             {suggestions.map((s, i) => (
-              <li key={s.placeId} id={`m-street-s${i}`} role="option" aria-selected={i === highlight}>
+              <li key={s.placeId} id={`${listId}-${i}`} role="option" aria-selected={i === highlight}>
                 <button
                   type="button"
                   onClick={() => pick(s)}

@@ -1,5 +1,6 @@
 import "server-only";
 import { submissionSummary } from "@/lib/notify";
+import { site } from "@/lib/site";
 import type { Submission } from "@/lib/submissions";
 
 /**
@@ -7,16 +8,18 @@ import type { Submission } from "@/lib/submissions";
  * 1. creates the contact, or updates it if the email is already there;
  * 2. for buying, selling and leasing enquiries (and every home evaluation), opens a deal in the
  *    "Home Sales" pipeline named "<First name> Sale" or "<First name> Lease", at the pipeline's first
- *    stage, with the "Deal Type" property set to Sale or Lease when that property exists;
+ *    stage, owned by PK, with the property address (home evaluations) and, when a deal dropdown with
+ *    Sale and Lease options exists (e.g. "Transaction Type"), that set too;
  * 3. attaches the enquiry as a note on the contact (and the deal).
  *
  * Setup: in HubSpot, Settings → Integrations → Private Apps (or Development → Legacy apps → Private) →
- * create an app with the scopes crm.objects.contacts.read/write, crm.objects.deals.read/write and
- * crm.schemas.deals.read, and put its access token in HUBSPOT_ACCESS_TOKEN. Skipped until it's set.
+ * create an app with the scopes crm.objects.contacts.read/write, crm.objects.deals.read/write,
+ * crm.schemas.deals.read and crm.objects.owners.read, and put its access token in HUBSPOT_ACCESS_TOKEN.
+ * Skipped until it's set. The owner is the HubSpot user whose email is site.agent.email (or
+ * HUBSPOT_OWNER_ID, or the only user).
  */
 const API = "https://api.hubapi.com";
 const PIPELINE_LABEL = "Home Sales";
-const DEAL_TYPE_LABEL = "Deal Type";
 
 type DealType = "Sale" | "Lease";
 
@@ -68,23 +71,55 @@ async function findPipeline(token: string) {
 }
 
 /**
- * The "Deal Type" property's internal name and option values for Sale and Lease. HubSpot's built-in
- * "dealtype" (New/Existing Business) has the same label, so the one with Sale and Lease options wins.
+ * The deal dropdown that has both Sale and Lease options (whatever it's called; HubSpot's built-in
+ * "Deal type" can't be given new options on every plan), with each option's internal value.
  */
-async function findDealTypeProperty(token: string) {
+async function findSaleLeaseProperty(token: string) {
   const { results } = await hubspot<{ results: Property[] }>("/crm/v3/properties/deals", token);
-  for (const p of results.filter((p) => same(p.label, DEAL_TYPE_LABEL))) {
-    const option = (label: DealType) => p.options?.find((o) => same(o.label, label))?.value;
-    const sale = option("Sale");
-    const lease = option("Lease");
-    if (sale || lease) return { name: p.name, Sale: sale, Lease: lease };
-  }
-  return null;
+  const candidates = results
+    .map((p) => {
+      const option = (label: DealType) => p.options?.find((o) => same(o.label, label))?.value;
+      return { name: p.name, label: p.label, Sale: option("Sale"), Lease: option("Lease") };
+    })
+    .filter((p) => p.Sale && p.Lease);
+  // Prefer one with "type" in its name if there are several.
+  return candidates.find((p) => /type/i.test(p.label)) ?? candidates[0] ?? null;
 }
 
-function contactProperties(s: Submission) {
+type Owner = { id: string; email?: string; archived?: boolean };
+
+/** PK's HubSpot user id, so website deals and contacts land in "My deals" with notifications. */
+async function findOwner(token: string) {
+  if (process.env.HUBSPOT_OWNER_ID) return process.env.HUBSPOT_OWNER_ID;
+  const { results } = await hubspot<{ results: Owner[] }>("/crm/v3/owners?limit=100", token);
+  const active = results.filter((o) => !o.archived);
+  const match = active.find((o) => o.email && same(o.email, site.agent.email)) ?? (active.length === 1 ? active[0] : null);
+  return match?.id ?? null;
+}
+
+/** Looks HubSpot settings up once per server instance (for 10 minutes), not on every lead. */
+const CACHE_MS = 10 * 60_000;
+const cache = new Map<string, { at: number; value: Promise<unknown> }>();
+function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value as Promise<T>;
+  const value = load();
+  cache.set(key, { at: Date.now(), value });
+  value.catch(() => cache.delete(key)); // don't keep a failure
+  return value;
+}
+
+/** The owner, or null if it can't be looked up (e.g. a token without crm.objects.owners.read). */
+const ownerId = (token: string) =>
+  cached("owner", () => findOwner(token)).catch((error) => {
+    console.error("[hubspot] could not look up the owner", error);
+    return null;
+  });
+
+function contactProperties(s: Submission, owner: string | null) {
   const [firstname, ...rest] = (s.name ?? "").trim().split(/\s+/);
   const properties: Record<string, string> = { email: s.email };
+  if (owner) properties.hubspot_owner_id = owner;
   // Only send what the visitor gave, so an empty field never wipes out what's already in HubSpot.
   if (firstname) properties.firstname = firstname;
   if (rest.length) properties.lastname = rest.join(" ");
@@ -108,12 +143,17 @@ const link = (id: string, typeId: number) => ({
   types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: typeId }],
 });
 
-async function createDeal(s: Submission, type: DealType, contactId: string, token: string) {
-  const [where, dealTypeProperty] = await Promise.all([findPipeline(token), findDealTypeProperty(token)]);
+async function createDeal(s: Submission, type: DealType, contactId: string, owner: string | null, token: string) {
+  const [where, saleLease] = await Promise.all([
+    cached("pipeline", () => findPipeline(token)),
+    cached("saleLease", () => findSaleLeaseProperty(token)),
+  ]);
   const firstName = (s.name ?? "").trim().split(/\s+/)[0] || s.email;
   const properties: Record<string, string> = { dealname: `${firstName} ${type}`, ...where };
-  const typeValue = dealTypeProperty?.[type];
-  if (dealTypeProperty && typeValue) properties[dealTypeProperty.name] = typeValue;
+  if (saleLease) properties[saleLease.name] = saleLease[type]!;
+  if (owner) properties.hubspot_owner_id = owner;
+  // "address" is PK's own Address field on deals.
+  if (s.property) properties.address = `${s.property.address}, ${s.property.city}`;
 
   const deal = await hubspot<{ id: string }>("/crm/v3/objects/deals", token, {
     properties,
@@ -126,9 +166,11 @@ export async function sendToHubspot(s: Submission) {
   const token = process.env.HUBSPOT_ACCESS_TOKEN;
   if (!token) return false;
 
+  const owner = await ownerId(token);
+
   // Create or update the contact by email in one call.
   const upsert = await hubspot<{ results: { id: string }[] }>("/crm/v3/objects/contacts/batch/upsert", token, {
-    inputs: [{ idProperty: "email", id: s.email.toLowerCase(), properties: contactProperties(s) }],
+    inputs: [{ idProperty: "email", id: s.email.toLowerCase(), properties: contactProperties(s, owner) }],
   });
   const contactId = upsert.results[0]?.id;
   if (!contactId) throw new Error("HubSpot upsert returned no contact");
@@ -136,7 +178,7 @@ export async function sendToHubspot(s: Submission) {
   // A failed deal shouldn't lose the note, so log it and carry on.
   const type = dealTypeFor(s);
   const dealId = type
-    ? await createDeal(s, type, contactId, token).catch((error) => {
+    ? await createDeal(s, type, contactId, owner, token).catch((error) => {
         console.error("[hubspot] could not create the deal", error);
         return null;
       })

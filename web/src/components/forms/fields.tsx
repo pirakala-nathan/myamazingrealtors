@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 import { HouseLoader } from "@/components/ui/house-loader";
 import { CONSENT_TEXT, type FormState } from "@/lib/forms";
 
-const control =
+export const control =
   "w-full rounded-none border border-cloud-400 bg-mist-50 px-4 py-3 text-base text-ink placeholder:text-muted/70 focus:border-ink focus:outline-none focus-visible:outline-2 aria-[invalid=true]:border-red-700";
 
-type FieldProps = {
+export type FieldProps = {
   name: string;
   label: string;
   state: FormState;
@@ -15,7 +15,7 @@ type FieldProps = {
   className?: string;
 };
 
-function Wrapper({ name, label, state, required, hint, className = "", children }: FieldProps & { children: ReactNode }) {
+export function Wrapper({ name, label, state, required, hint, className = "", children }: FieldProps & { children: ReactNode }) {
   const error = state.fieldErrors?.[name]?.[0];
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
@@ -38,7 +38,7 @@ function Wrapper({ name, label, state, required, hint, className = "", children 
   );
 }
 
-function aria(name: string, state: FormState, hint?: string) {
+export function aria(name: string, state: FormState, hint?: string) {
   const error = state.fieldErrors?.[name]?.[0];
   return {
     "aria-invalid": error ? true : undefined,

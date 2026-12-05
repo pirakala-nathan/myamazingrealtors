@@ -1,12 +1,19 @@
 "use client";
 
 import { useActionState, useRef, useState, useTransition } from "react";
-import { saveManualListing, uploadListingPhoto, type AdminFormState } from "@/app/actions/admin";
+import {
+  lookupAddressDetails,
+  lookupAddressSuggestions,
+  saveManualListing,
+  uploadListingPhoto,
+  type AdminFormState,
+} from "@/app/actions/admin";
 import { HouseLoader } from "@/components/ui/house-loader";
-import { AddressInput } from "./address-input";
+import { AddressInput } from "@/components/forms/address-input";
 import { MAX_MANUAL_PHOTOS, type Listing } from "@/lib/listings/types";
 
 const initial: AdminFormState = { status: "idle" };
+const adminLookup = { suggest: lookupAddressSuggestions, details: lookupAddressDetails };
 
 const PROPERTY_TYPES = [
   "Detached",
@@ -169,6 +176,7 @@ export function ManualListingForm({ listing, cities }: { listing?: Listing; citi
             key={resetCount}
             defaultValue={listing?.street ?? ""}
             className={input}
+            lookup={adminLookup}
             inputProps={{ id: "m-street", name: "street", placeholder: "27 Aldgate Crescent", ...err("street") }}
             onPick={(address) => {
               // Fill the city and postal code from the address PK picked.
