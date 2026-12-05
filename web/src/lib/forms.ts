@@ -18,4 +18,11 @@ export const propertyTypes = ["Detached", "Semi-detached", "Townhouse", "Condo a
 
 export const timelines = ["Within 3 months", "3 to 6 months", "6 to 12 months", "Just curious"];
 
-export const contactTopics = ["Buying", "Selling", "Buying and selling", "Something else"];
+export const contactTopics = [
+  "Buying",
+  "Selling",
+  "Buying and selling",
+  "Renting a home",
+  "Leasing out my property",
+  "Something else",
+];
