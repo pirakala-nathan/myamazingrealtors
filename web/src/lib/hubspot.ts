@@ -1,17 +1,18 @@
 import "server-only";
-import { submissionSummary } from "@/lib/notify";
+import { intentLabel } from "@/lib/forms";
 import { site } from "@/lib/site";
 import type { HubspotLink, Submission } from "@/lib/submissions";
 
 /**
  * Sends each website lead to PK's HubSpot CRM:
  * 1. creates the contact, or updates it if the email is already there (never a duplicate);
- * 2. for buying, selling and leasing enquiries (and every home evaluation), adds a deal in the
- *    "Home Sales" pipeline named "<First name> Sale" or "<First name> Lease", at the pipeline's first
- *    stage, owned by PK, with the property address (home evaluations) and Deal type "New Business"
- *    for a new contact or "Existing Business" for one already in HubSpot. If that person already has
- *    an open deal with the same name there, it's reused instead of adding a second one;
- * 3. attaches the enquiry as a note on the contact (and the deal).
+ * 2. for buying, selling and leasing enquiries, adds a deal in the "Home Sales" pipeline at its first stage,
+ *    owned by PK, with Deal type "New Business" for a new contact or "Existing Business" for one already in
+ *    HubSpot. It's named "<First name> - <street address>" for someone selling or leasing out their
+ *    property (which also fills the deal's Address), "<First name> - <area>" for someone buying or renting,
+ *    and "<First name> - <topic>" from the contact form. If that person already has an open deal with the
+ *    same name there, it's reused instead of adding a second one;
+ * 3. attaches everything they told PK as a note on the contact (and the deal), so it shows in the activity feed.
  * It returns what it created, so removing the lead in /admin can delete exactly that (see deleteFromHubspot).
  *
  * Setup: in HubSpot, Settings → Integrations → Private Apps (or Development → Legacy apps → Private) →
@@ -40,7 +41,7 @@ const topicDealType: Record<string, DealType> = {
 };
 
 export function dealTypeFor(s: Submission): DealType | null {
-  if (s.kind === "home-evaluation") return "Sale";
+  if (s.kind === "home-evaluation") return s.intent === "lease-out" || s.intent === "rent" ? "Lease" : "Sale";
   if (s.kind === "contact" && s.topic) return topicDealType[s.topic] ?? null;
   return null;
 }
@@ -131,6 +132,43 @@ function contactProperties(s: Submission, owner: string | null) {
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** "Maya - 1032 Belcourt St" (selling / leasing out), "Maya - Pickering" (buying / renting), "Maya - Buying" (contact form). */
+export function dealNameFor(s: Submission, type: DealType) {
+  const firstName = (s.name ?? "").trim().split(/\s+/)[0] || s.email;
+  const what = s.property?.address.split(",")[0]?.trim() || s.area || s.topic || type;
+  return `${firstName} - ${what}`;
+}
+
+/** The note on the activity feed: what they told PK first, then every answer under plain headings. */
+function noteHtml(s: Submission) {
+  const e = (t: string) => escapeHtml(t).replace(/\n/g, "<br>");
+  const rows = (pairs: [string, string | undefined][]) =>
+    pairs
+      .filter((p): p is [string, string] => Boolean(p[1]))
+      .map(([k, v]) => `<strong>${e(k)}:</strong> ${e(v)}`)
+      .join("<br>");
+  const parts = [`<p><strong>${e(kindLabel[s.kind])} from the website</strong></p>`];
+  if (s.message) parts.push(`<p><strong>What they told ${e(site.agent.firstName)}</strong><br>${e(s.message)}</p>`);
+  const request = rows([
+    ["Looking to", s.intent ? intentLabel[s.intent] : s.topic],
+    ["Property", s.property ? `${s.property.address}, ${s.property.city}` : undefined],
+    ["Area", s.area],
+    ["Property type", s.property?.propertyType],
+    ["Timeline", s.property?.timeline],
+    ...(s.answers ?? []).map((a): [string, string] => [a.label, a.value]),
+  ]);
+  if (request) parts.push(`<p><strong>Details</strong><br>${request}</p>`);
+  const contact = rows([
+    ["Name", s.name],
+    ["Email", s.email],
+    ["Phone", s.phone],
+    ["Marketing emails", s.marketingConsent.given ? "Yes, opted in" : "No"],
+    ["Sent from", `${site.url}${s.sourcePath}`],
+  ]);
+  parts.push(`<p><strong>Contact</strong><br>${contact}</p>`);
+  return parts.join("");
+}
+
 // HubSpot-defined association types.
 const DEAL_TO_CONTACT = 3;
 const NOTE_TO_CONTACT = 202;
@@ -168,8 +206,7 @@ async function findOrCreateDeal(
   token: string,
 ) {
   const where = await cached("pipeline", () => findPipeline(token));
-  const firstName = (s.name ?? "").trim().split(/\s+/)[0] || s.email;
-  const dealname = `${firstName} ${type}`;
+  const dealname = dealNameFor(s, type);
 
   if (!contactCreated) {
     const existing = await openDealFor(contactId, dealname, where.pipeline, token);
@@ -180,6 +217,7 @@ async function findOrCreateDeal(
     dealname,
     ...where,
     dealtype: contactCreated ? "newbusiness" : "existingbusiness",
+    description: `Website lead: ${(s.intent ? intentLabel[s.intent] : (s.topic ?? type)).toLowerCase()} (${type.toLowerCase()}).`,
   };
   if (owner) properties.hubspot_owner_id = owner;
   // "address" is PK's own Address field on deals.
@@ -217,7 +255,7 @@ export async function sendToHubspot(s: Submission): Promise<HubspotLink | null> 
       })
     : null;
 
-  const body = `<p><strong>${kindLabel[s.kind]} from the website</strong></p><p>${escapeHtml(submissionSummary(s)).replace(/\n/g, "<br>")}</p>`;
+  const body = noteHtml(s);
   const note = await hubspot<{ id: string }>("/crm/v3/objects/notes", token, {
     properties: { hs_timestamp: new Date().toISOString(), hs_note_body: body },
     associations: [link(contactId, NOTE_TO_CONTACT), ...(deal ? [link(deal.dealId, NOTE_TO_DEAL)] : [])],

@@ -67,12 +67,9 @@ function Lead({ lead }: { lead: LeadRow }) {
           )}
         </p>
         {(lead.topic || lead.property) && (
-          <p className="text-sm">
-            {lead.topic && <>Interested in: {lead.topic}</>}
-            {lead.property && <>Property: {lead.property}</>}
-            {lead.details && <span className="text-muted"> · {lead.details}</span>}
-          </p>
+          <p className="text-sm font-semibold">{[lead.topic, lead.property].filter(Boolean).join(" · ")}</p>
         )}
+        {lead.details && <p className="text-sm text-muted">{lead.details}</p>}
         {lead.message && <p className="whitespace-pre-line break-words text-sm text-body">{lead.message}</p>}
         <p className="text-xs text-muted">
           {hubspotStatus(lead.hubspot)} · Marketing emails: {lead.marketingConsent ? "yes" : "no"}

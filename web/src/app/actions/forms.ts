@@ -5,7 +5,19 @@ import { sendToHubspot } from "@/lib/hubspot";
 import { notifyPk } from "@/lib/notify";
 import type { Submission } from "@/lib/submissions";
 import { site } from "@/lib/site";
-import { CONSENT_TEXT, type FormState } from "@/lib/forms";
+import {
+  CONSENT_TEXT,
+  areas,
+  contactMethods,
+  ownsProperty,
+  questions,
+  type Answer,
+  type FormState,
+  type Intent,
+} from "@/lib/forms";
+
+/** "12 Main St, Pickering, ON L1V 1A1" → "12 Main St": the city is its own field and HubSpot names deals by street. */
+const streetOnly = (address: string) => address.split(",")[0]!.trim();
 
 const optional = z
   .string()
@@ -32,17 +44,48 @@ const contactSchema = z.object({
 
 const evaluationSchema = z.object({
   ...person,
-  address: z.string().trim().min(5, "Please enter the property address.").max(200),
-  city: z.string().trim().min(2, "Please choose a city.").max(80),
-  propertyType: optional,
-  timeline: optional,
+  intent: z.enum(["sell", "buy", "lease-out", "rent"], "Please choose what you’re looking to do."),
+  address: optional,
+  city: optional,
+  area: optional,
   message: z.string().trim().max(4000).transform((v) => v || undefined),
 });
+
+/**
+ * The fields the chosen path requires: an address and city to sell or lease out, an area to buy or rent.
+ * Checked apart from the schema so they're flagged together with any other missing field.
+ */
+function pathErrors(values: Record<string, string>) {
+  const errors: Record<string, string[]> = {};
+  const intent = values.intent as Intent;
+  if (!(intent in questions)) return errors;
+  if (ownsProperty(intent)) {
+    if ((values.address ?? "").trim().length < 5) errors.address = ["Please enter the property address."];
+    if (!areas.includes(values.city ?? "")) errors.city = ["Please choose a city."];
+  } else if (!areas.includes(values.area ?? "")) {
+    errors.area = ["Please choose an area."];
+  }
+  return errors;
+}
+
+/** The answers to the chosen path's questions, keeping only values the form offers. */
+function answersFor(intent: Intent, formData: FormData): Answer[] {
+  const list: Answer[] = [];
+  for (const q of [...questions[intent], { name: "contactMethod", label: "Best way to reach them", options: contactMethods }]) {
+    const picked = formData.getAll(q.name).map(String).filter((v) => q.options.includes(v));
+    if (picked.length) list.push({ label: q.label, value: [...new Set(picked)].join(", ") });
+  }
+  return list;
+}
 
 /** Reads text fields only, so values can be sent back to refill the form after an error. */
 function textValues(formData: FormData) {
   const values: Record<string, string> = {};
-  for (const [k, v] of formData) if (typeof v === "string" && !k.startsWith("$ACTION")) values[k] = v;
+  // Tick boxes send the same name once per box; keep them all ("|"-separated) so they stay ticked.
+  for (const [k, v] of formData) {
+    if (typeof v !== "string" || k.startsWith("$ACTION")) continue;
+    values[k] = k in values ? `${values[k]}|${v}` : v;
+  }
   return values;
 }
 
@@ -102,9 +145,14 @@ export async function submitHomeEvaluation(_prev: FormState, formData: FormData)
   if (isBot(formData)) return { status: "success" };
   const values = textValues(formData);
   const parsed = evaluationSchema.safeParse(values);
-  if (!parsed.success) return invalid(parsed.error, values);
+  const missing = pathErrors(values);
+  if (!parsed.success || Object.keys(missing).length) {
+    const fieldErrors = { ...(parsed.success ? {} : z.flattenError(parsed.error).fieldErrors), ...missing };
+    return { status: "error", message: "Please check the highlighted fields.", fieldErrors, values };
+  }
 
-  const { name, email, phone, address, city, propertyType, timeline, message } = parsed.data;
+  const { name, email, phone, intent, address, city, area, message } = parsed.data;
+  const owns = ownsProperty(intent);
   return store(
     {
       kind: "home-evaluation",
@@ -112,7 +160,10 @@ export async function submitHomeEvaluation(_prev: FormState, formData: FormData)
       email,
       phone,
       message,
-      property: { address, city, propertyType, timeline },
+      intent,
+      property: owns ? { address: streetOnly(address!), city: city! } : undefined,
+      area: owns ? undefined : area,
+      answers: answersFor(intent, formData),
       marketingConsent: consent(formData),
       sourcePath: "/home-evaluation",
     },

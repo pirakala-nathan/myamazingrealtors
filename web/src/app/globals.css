@@ -554,6 +554,34 @@
   .service-map .service-map-pin-ring { animation: none; }
 }
 
+/* Home evaluation form: the chosen path's questions slide in, one after another (home-evaluation-form.tsx). */
+@keyframes path-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+.path-in > * {
+  animation: path-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+@keyframes tick-pop {
+  50% {
+    transform: scale(1.25);
+  }
+}
+.path-tile:has(input:checked) .path-icon,
+.path-chip input:checked + span .path-tick {
+  animation: tick-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .path-in > *,
+  .path-tile .path-icon,
+  .path-chip .path-tick {
+    animation: none;
+  }
+}
+
 /* Sections that rise into view the first time they scroll on screen (src/components/home/reveal.tsx). */
 .reveal > * {
   opacity: 0;

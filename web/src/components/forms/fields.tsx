@@ -13,15 +13,21 @@ export type FieldProps = {
   required?: boolean;
   hint?: string;
   className?: string;
+  /** Don't mark the field "(optional)", for forms where most fields are optional and say so once. */
+  hideOptional?: boolean;
 };
 
-export function Wrapper({ name, label, state, required, hint, className = "", children }: FieldProps & { children: ReactNode }) {
+export function Wrapper({ name, label, state, required, hint, className = "", hideOptional, children }: FieldProps & { children: ReactNode }) {
   const error = state.fieldErrors?.[name]?.[0];
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
       <label htmlFor={name} className="text-sm font-bold">
         {label}
-        {required ? <span className="text-aqua-700"> *</span> : <span className="font-medium text-muted"> (optional)</span>}
+        {required ? (
+          <span className="text-aqua-700"> *</span>
+        ) : (
+          !hideOptional && <span className="font-medium text-muted"> (optional)</span>
+        )}
       </label>
       {children}
       {hint && !error && (

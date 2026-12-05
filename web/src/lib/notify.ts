@@ -1,4 +1,5 @@
 import "server-only";
+import { intentLabel } from "@/lib/forms";
 import type { Submission } from "@/lib/submissions";
 import { site } from "@/lib/site";
 
@@ -8,16 +9,19 @@ const subjects: Record<Submission["kind"], string> = {
   newsletter: "New newsletter sign-up",
 };
 
-/** Plain-text summary of a submission (the email to PK and the HubSpot note). */
+/** Plain-text summary of a submission, for the email to PK. */
 export function submissionSummary(s: Submission) {
   const lines = [
     `Name: ${s.name ?? "-"}`,
     `Email: ${s.email}`,
     `Phone: ${s.phone ?? "-"}`,
     s.topic && `Interested in: ${s.topic}`,
+    s.intent && `Looking to: ${intentLabel[s.intent]}`,
     s.property && `Property: ${s.property.address}, ${s.property.city}`,
+    s.area && `Area: ${s.area}`,
     s.property?.propertyType && `Type: ${s.property.propertyType}`,
     s.property?.timeline && `Timeline: ${s.property.timeline}`,
+    ...(s.answers ?? []).map((a) => `${a.label}: ${a.value}`),
     s.message && `\n${s.message}\n`,
     `Marketing email consent: ${s.marketingConsent.given ? "yes" : "no"}`,
     `Sent from: ${site.url}${s.sourcePath}`,
@@ -50,7 +54,7 @@ export async function notifyPk(s: Submission) {
       from,
       to,
       reply_to: s.email,
-      subject: `${subjects[s.kind]}${s.name ? ` from ${s.name}` : ""}`,
+      subject: `${s.intent ? `New lead: ${intentLabel[s.intent].toLowerCase()}` : subjects[s.kind]}${s.name ? ` from ${s.name}` : ""}`,
       text: submissionSummary(s),
     }),
   });

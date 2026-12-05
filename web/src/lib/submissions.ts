@@ -1,5 +1,6 @@
 import "server-only";
 import { firebaseConfigured } from "@/lib/env";
+import type { Answer, Intent } from "@/lib/forms";
 
 /**
  * The only visitor data the site keeps: contact messages, free home evaluation
@@ -20,8 +21,14 @@ export type Submission = {
   /** Contact only: buying, selling, etc. */
   topic?: string;
   message?: string;
-  /** Home evaluation only. */
+  /** Home evaluation form: what they're looking to do. */
+  intent?: Intent;
+  /** Sell / lease out: their property. (propertyType and timeline are only on leads from before the answers list.) */
   property?: { address: string; city: string; propertyType?: string; timeline?: string };
+  /** Buy / rent: where they're looking. */
+  area?: string;
+  /** Every other question they answered, in form order. */
+  answers?: Answer[];
   /** CASL: express consent to receive marketing email, with the wording shown at the time. */
   marketingConsent: { given: boolean; text: string };
   /** Page the form was submitted from. */

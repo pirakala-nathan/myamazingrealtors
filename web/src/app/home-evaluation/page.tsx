@@ -10,12 +10,18 @@ export const metadata: Metadata = {
 };
 
 const steps = [
-  { title: "Tell PK about your home", body: "Address, type and anything that sets it apart. It takes about a minute." },
+  {
+    title: "Tell PK what you’re planning",
+    body: "Selling, buying, leasing out or renting: a few quick questions. It takes about a minute.",
+  },
   {
     title: "PK reviews the market",
-    body: "Recent sales, active competition and what buyers are paying on streets like yours.",
+    body: "Recent sales and leases, active competition and what people are paying on streets like yours.",
   },
-  { title: "Get your price range", body: "A personal estimate from PK, not an automated number. No obligation." },
+  {
+    title: "Get a personal answer",
+    body: "A price range, a rental estimate or homes that fit, from PK, not an automated number. No obligation.",
+  },
 ];
 
 export default function HomeEvaluationPage() {

@@ -16,6 +16,7 @@ import { ManualListingForm } from "./manual-listing-form";
 import { LeadsList, type LeadRow } from "./leads";
 import { hubspotConfigured } from "@/lib/hubspot";
 import { listSubmissions, type StoredSubmission } from "@/lib/submissions";
+import { intentLabel } from "@/lib/forms";
 
 export const metadata: Metadata = { title: "Listings" };
 
@@ -34,9 +35,16 @@ function toLeadRow(s: StoredSubmission): LeadRow {
     name: s.name ?? null,
     email: s.email,
     phone: s.phone ?? null,
-    topic: s.topic ?? null,
-    property: p ? `${p.address}, ${p.city}` : null,
-    details: p ? [p.propertyType, p.timeline && `Timeline: ${p.timeline}`].filter(Boolean).join(" · ") || null : null,
+    topic: s.intent ? intentLabel[s.intent] : (s.topic ?? null),
+    property: p ? `${p.address}, ${p.city}` : s.area ? `Area: ${s.area}` : null,
+    details:
+      [
+        p?.propertyType,
+        p?.timeline && `Timeline: ${p.timeline}`,
+        ...(s.answers ?? []).map((a) => `${a.label}: ${a.value}`),
+      ]
+        .filter(Boolean)
+        .join(" · ") || null,
     message: s.message ?? null,
     marketingConsent: s.marketingConsent?.given ?? false,
     hubspot: s.hubspot
