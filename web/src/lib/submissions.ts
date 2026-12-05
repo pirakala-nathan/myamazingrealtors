@@ -4,8 +4,8 @@ import { db } from "@/lib/firebase/admin";
 
 /**
  * The only visitor data the site keeps: contact messages, free home evaluation
- * requests and newsletter sign-ups. There is no CRM; each one is saved here and
- * emailed to PK.
+ * requests and newsletter sign-ups. Each one is saved here, emailed to PK and, when
+ * HUBSPOT_ACCESS_TOKEN is set, added to PK's HubSpot CRM (see lib/hubspot.ts).
  */
 export type SubmissionKind = "contact" | "home-evaluation" | "newsletter";
 

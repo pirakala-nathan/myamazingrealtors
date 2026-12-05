@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { firebaseConfigured } from "@/lib/env";
+import { sendToHubspot } from "@/lib/hubspot";
 import { notifyPk } from "@/lib/notify";
 import type { Submission } from "@/lib/submissions";
 import { site } from "@/lib/site";
@@ -65,8 +66,11 @@ async function store(submission: Submission, values: Record<string, string>): Pr
       values,
     };
   }
-  // Email is a convenience; the submission is already saved, so never fail the visitor on it.
-  await notifyPk(submission).catch((error) => console.error("[forms] email notification failed", error));
+  // Email and HubSpot are extras; the submission is already saved, so never fail the visitor on them.
+  await Promise.all([
+    notifyPk(submission).catch((error) => console.error("[forms] email notification failed", error)),
+    sendToHubspot(submission).catch((error) => console.error("[forms] HubSpot sync failed", error)),
+  ]);
   return { status: "success" };
 }
 

@@ -8,7 +8,8 @@ const subjects: Record<Submission["kind"], string> = {
   newsletter: "New newsletter sign-up",
 };
 
-function body(s: Submission) {
+/** Plain-text summary of a submission (the email to PK and the HubSpot note). */
+export function submissionSummary(s: Submission) {
   const lines = [
     `Name: ${s.name ?? "-"}`,
     `Email: ${s.email}`,
@@ -50,7 +51,7 @@ export async function notifyPk(s: Submission) {
       to,
       reply_to: s.email,
       subject: `${subjects[s.kind]}${s.name ? ` from ${s.name}` : ""}`,
-      text: body(s),
+      text: submissionSummary(s),
     }),
   });
   if (!res.ok) throw new Error(`Resend responded ${res.status}: ${(await res.text()).slice(0, 300)}`);
