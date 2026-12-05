@@ -1,7 +1,6 @@
 "use server";
 
 import { z } from "zod";
-import { firebaseConfigured } from "@/lib/env";
 import { sendToHubspot } from "@/lib/hubspot";
 import { notifyPk } from "@/lib/notify";
 import type { Submission } from "@/lib/submissions";
@@ -48,16 +47,12 @@ function textValues(formData: FormData) {
 }
 
 async function store(submission: Submission, values: Record<string, string>): Promise<FormState> {
+  // Loaded only when needed: the Firebase SDK is large and isn't required for validation errors.
+  const { linkHubspot, saveSubmission, submissionsStorable } = await import("@/lib/submissions");
+  let id: string;
   try {
-    if (firebaseConfigured()) {
-      // Loaded only when needed: the Firebase SDK is large and isn't required for validation errors.
-      const { saveSubmission } = await import("@/lib/submissions");
-      await saveSubmission(submission);
-    } else if (process.env.NODE_ENV === "production") {
-      throw new Error("Firebase is not configured");
-    } else {
-      console.info("[forms] Firebase not configured; submission not saved (dev only):", submission.kind);
-    }
+    if (!submissionsStorable()) throw new Error("Firebase is not configured");
+    id = await saveSubmission(submission);
   } catch (error) {
     console.error("[forms] could not save submission", error);
     return {
@@ -69,7 +64,9 @@ async function store(submission: Submission, values: Record<string, string>): Pr
   // Email and HubSpot are extras; the submission is already saved, so never fail the visitor on them.
   await Promise.all([
     notifyPk(submission).catch((error) => console.error("[forms] email notification failed", error)),
-    sendToHubspot(submission).catch((error) => console.error("[forms] HubSpot sync failed", error)),
+    sendToHubspot(submission)
+      .then((link) => link && linkHubspot(submission.kind, id, link))
+      .catch((error) => console.error("[forms] HubSpot sync failed", error)),
   ]);
   return { status: "success" };
 }

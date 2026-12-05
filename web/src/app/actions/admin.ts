@@ -1,6 +1,6 @@
 "use server";
 
-import { updateTag } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { clearConnection } from "@/lib/google-business";
 import { GOOGLE_REVIEWS_TAG } from "@/lib/google-reviews";
 import { redirect } from "next/navigation";
@@ -496,4 +496,38 @@ export async function deleteUnattachedReelVideo(path: string): Promise<{ error?:
     console.error("[admin] deleting video failed", error);
     return { error: "The video couldn’t be deleted." };
   }
+}
+
+/**
+ * Removes a lead from the site and deletes what it added to HubSpot: its note, plus the deal and contact
+ * if this lead created them and no other lead uses them. A contact or deal that was already in HubSpot
+ * is never deleted. If HubSpot can't be reached, nothing is removed, so the two stay in step.
+ */
+export async function removeLead(kind: string, id: string): Promise<{ error?: string; message?: string }> {
+  await requireAdmin();
+  const { deleteSubmission, getSubmission, isSubmissionKind, otherLeadsForContact } = await import("@/lib/submissions");
+  if (!isSubmissionKind(kind) || !/^[\w-]{1,64}$/.test(id)) return { error: "That lead couldn’t be found." };
+  const lead = await getSubmission(kind, id);
+  if (!lead) {
+    revalidatePath("/admin");
+    return { error: "That lead was already removed." };
+  }
+
+  let removed: string[] = [];
+  if (lead.hubspot) {
+    try {
+      const others = await otherLeadsForContact(lead.hubspot.contactId, id);
+      const { deleteFromHubspot } = await import("@/lib/hubspot");
+      removed = await deleteFromHubspot(lead.hubspot, {
+        contact: others.length > 0,
+        deal: Boolean(lead.hubspot.dealId) && others.some((o) => o.hubspot?.dealId === lead.hubspot!.dealId),
+      });
+    } catch (error) {
+      console.error("[admin] removing lead from HubSpot failed", error);
+      return { error: "HubSpot didn’t respond, so the lead wasn’t removed. Please try again." };
+    }
+  }
+  await deleteSubmission(kind, id);
+  revalidatePath("/admin");
+  return { message: removed.length ? `Removed. Deleted the ${removed.join(", ")} in HubSpot.` : "Removed." };
 }

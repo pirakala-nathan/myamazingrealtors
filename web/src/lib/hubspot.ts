@@ -1,22 +1,23 @@
 import "server-only";
 import { submissionSummary } from "@/lib/notify";
 import { site } from "@/lib/site";
-import type { Submission } from "@/lib/submissions";
+import type { HubspotLink, Submission } from "@/lib/submissions";
 
 /**
  * Sends each website lead to PK's HubSpot CRM:
- * 1. creates the contact, or updates it if the email is already there;
- * 2. for buying, selling and leasing enquiries (and every home evaluation), opens a deal in the
+ * 1. creates the contact, or updates it if the email is already there (never a duplicate);
+ * 2. for buying, selling and leasing enquiries (and every home evaluation), adds a deal in the
  *    "Home Sales" pipeline named "<First name> Sale" or "<First name> Lease", at the pipeline's first
- *    stage, owned by PK, with the property address (home evaluations) and, when a deal dropdown with
- *    Sale and Lease options exists (e.g. "Transaction Type"), that set too;
+ *    stage, owned by PK, with the property address (home evaluations) and Deal type "New Business"
+ *    for a new contact or "Existing Business" for one already in HubSpot. If that person already has
+ *    an open deal with the same name there, it's reused instead of adding a second one;
  * 3. attaches the enquiry as a note on the contact (and the deal).
+ * It returns what it created, so removing the lead in /admin can delete exactly that (see deleteFromHubspot).
  *
  * Setup: in HubSpot, Settings → Integrations → Private Apps (or Development → Legacy apps → Private) →
- * create an app with the scopes crm.objects.contacts.read/write, crm.objects.deals.read/write,
- * crm.schemas.deals.read and crm.objects.owners.read, and put its access token in HUBSPOT_ACCESS_TOKEN.
- * Skipped until it's set. The owner is the HubSpot user whose email is site.agent.email (or
- * HUBSPOT_OWNER_ID, or the only user).
+ * create an app with the scopes crm.objects.contacts.read/write, crm.objects.deals.read/write and
+ * crm.objects.owners.read, and put its access token in HUBSPOT_ACCESS_TOKEN. Skipped until it's set.
+ * The owner is the HubSpot user whose email is site.agent.email (or HUBSPOT_OWNER_ID, or the only user).
  */
 const API = "https://api.hubapi.com";
 const PIPELINE_LABEL = "Home Sales";
@@ -44,21 +45,33 @@ export function dealTypeFor(s: Submission): DealType | null {
   return null;
 }
 
-async function hubspot<T>(path: string, token: string, body?: unknown): Promise<T> {
+export const hubspotConfigured = () => Boolean(process.env.HUBSPOT_ACCESS_TOKEN);
+
+class HubspotError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function hubspot<T>(path: string, token: string, body?: unknown, method?: "DELETE"): Promise<T> {
   const res = await fetch(`${API}${path}`, {
-    method: body === undefined ? "GET" : "POST",
+    method: method ?? (body === undefined ? "GET" : "POST"),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`HubSpot ${path} responded ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return (await res.json()) as T;
+  if (!res.ok) {
+    throw new HubspotError(`HubSpot ${path} responded ${res.status}: ${(await res.text()).slice(0, 300)}`, res.status);
+  }
+  return (res.status === 204 ? null : await res.json()) as T;
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 type Pipeline = { id: string; label: string; stages: { id: string; label: string; displayOrder: number }[] };
-type Property = { name: string; label: string; options?: { label: string; value: string }[] };
 
 /** The Home Sales pipeline and its first stage. */
 async function findPipeline(token: string) {
@@ -68,22 +81,6 @@ async function findPipeline(token: string) {
   const first = [...pipeline.stages].sort((a, b) => a.displayOrder - b.displayOrder)[0];
   if (!first) throw new Error(`The "${PIPELINE_LABEL}" pipeline has no stages`);
   return { pipeline: pipeline.id, dealstage: first.id };
-}
-
-/**
- * The deal dropdown that has both Sale and Lease options (whatever it's called; HubSpot's built-in
- * "Deal type" can't be given new options on every plan), with each option's internal value.
- */
-async function findSaleLeaseProperty(token: string) {
-  const { results } = await hubspot<{ results: Property[] }>("/crm/v3/properties/deals", token);
-  const candidates = results
-    .map((p) => {
-      const option = (label: DealType) => p.options?.find((o) => same(o.label, label))?.value;
-      return { name: p.name, label: p.label, Sale: option("Sale"), Lease: option("Lease") };
-    })
-    .filter((p) => p.Sale && p.Lease);
-  // Prefer one with "type" in its name if there are several.
-  return candidates.find((p) => /type/i.test(p.label)) ?? candidates[0] ?? null;
 }
 
 type Owner = { id: string; email?: string; archived?: boolean };
@@ -118,7 +115,7 @@ const ownerId = (token: string) =>
 
 function contactProperties(s: Submission, owner: string | null) {
   const [firstname, ...rest] = (s.name ?? "").trim().split(/\s+/);
-  const properties: Record<string, string> = { email: s.email };
+  const properties: Record<string, string> = { email: s.email.toLowerCase() };
   if (owner) properties.hubspot_owner_id = owner;
   // Only send what the visitor gave, so an empty field never wipes out what's already in HubSpot.
   if (firstname) properties.firstname = firstname;
@@ -143,14 +140,47 @@ const link = (id: string, typeId: number) => ({
   types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: typeId }],
 });
 
-async function createDeal(s: Submission, type: DealType, contactId: string, owner: string | null, token: string) {
-  const [where, saleLease] = await Promise.all([
-    cached("pipeline", () => findPipeline(token)),
-    cached("saleLease", () => findSaleLeaseProperty(token)),
-  ]);
+/** An open deal in Home Sales with this name already on the contact, if any. */
+async function openDealFor(contactId: string, dealname: string, pipeline: string, token: string) {
+  const assoc = await hubspot<{ results: { toObjectId: number | string }[] }>(
+    `/crm/v4/objects/contacts/${contactId}/associations/deals?limit=100`,
+    token,
+  );
+  if (assoc.results.length === 0) return null;
+  const deals = await hubspot<{ results: { id: string; properties: Record<string, string | null> }[] }>(
+    "/crm/v3/objects/deals/batch/read",
+    token,
+    { properties: ["dealname", "pipeline", "hs_is_closed"], inputs: assoc.results.map((r) => ({ id: String(r.toObjectId) })) },
+  );
+  return (
+    deals.results.find(
+      (d) => d.properties.pipeline === pipeline && d.properties.hs_is_closed !== "true" && same(d.properties.dealname ?? "", dealname),
+    )?.id ?? null
+  );
+}
+
+async function findOrCreateDeal(
+  s: Submission,
+  type: DealType,
+  contactId: string,
+  contactCreated: boolean,
+  owner: string | null,
+  token: string,
+) {
+  const where = await cached("pipeline", () => findPipeline(token));
   const firstName = (s.name ?? "").trim().split(/\s+/)[0] || s.email;
-  const properties: Record<string, string> = { dealname: `${firstName} ${type}`, ...where };
-  if (saleLease) properties[saleLease.name] = saleLease[type]!;
+  const dealname = `${firstName} ${type}`;
+
+  if (!contactCreated) {
+    const existing = await openDealFor(contactId, dealname, where.pipeline, token);
+    if (existing) return { dealId: existing, dealCreated: false };
+  }
+
+  const properties: Record<string, string> = {
+    dealname,
+    ...where,
+    dealtype: contactCreated ? "newbusiness" : "existingbusiness",
+  };
   if (owner) properties.hubspot_owner_id = owner;
   // "address" is PK's own Address field on deals.
   if (s.property) properties.address = `${s.property.address}, ${s.property.city}`;
@@ -159,35 +189,75 @@ async function createDeal(s: Submission, type: DealType, contactId: string, owne
     properties,
     associations: [link(contactId, DEAL_TO_CONTACT)],
   });
-  return deal.id;
+  return { dealId: deal.id, dealCreated: true };
 }
 
-export async function sendToHubspot(s: Submission) {
+/** Sends a lead to HubSpot and returns what it created or touched (null when HubSpot isn't set up). */
+export async function sendToHubspot(s: Submission): Promise<HubspotLink | null> {
   const token = process.env.HUBSPOT_ACCESS_TOKEN;
-  if (!token) return false;
+  if (!token) return null;
 
   const owner = await ownerId(token);
 
-  // Create or update the contact by email in one call.
-  const upsert = await hubspot<{ results: { id: string }[] }>("/crm/v3/objects/contacts/batch/upsert", token, {
+  // Create or update the contact by email in one call: the same email never makes a second contact.
+  const upsert = await hubspot<{ results: { id: string; new?: boolean }[] }>("/crm/v3/objects/contacts/batch/upsert", token, {
     inputs: [{ idProperty: "email", id: s.email.toLowerCase(), properties: contactProperties(s, owner) }],
   });
-  const contactId = upsert.results[0]?.id;
-  if (!contactId) throw new Error("HubSpot upsert returned no contact");
+  const contact = upsert.results[0];
+  if (!contact?.id) throw new Error("HubSpot upsert returned no contact");
+  const contactId = contact.id;
+  const contactCreated = contact.new === true;
 
   // A failed deal shouldn't lose the note, so log it and carry on.
   const type = dealTypeFor(s);
-  const dealId = type
-    ? await createDeal(s, type, contactId, owner, token).catch((error) => {
+  const deal = type
+    ? await findOrCreateDeal(s, type, contactId, contactCreated, owner, token).catch((error) => {
         console.error("[hubspot] could not create the deal", error);
         return null;
       })
     : null;
 
-  const note = `<p><strong>${kindLabel[s.kind]} from the website</strong></p><p>${escapeHtml(submissionSummary(s)).replace(/\n/g, "<br>")}</p>`;
-  await hubspot("/crm/v3/objects/notes", token, {
-    properties: { hs_timestamp: new Date().toISOString(), hs_note_body: note },
-    associations: [link(contactId, NOTE_TO_CONTACT), ...(dealId ? [link(dealId, NOTE_TO_DEAL)] : [])],
+  const body = `<p><strong>${kindLabel[s.kind]} from the website</strong></p><p>${escapeHtml(submissionSummary(s)).replace(/\n/g, "<br>")}</p>`;
+  const note = await hubspot<{ id: string }>("/crm/v3/objects/notes", token, {
+    properties: { hs_timestamp: new Date().toISOString(), hs_note_body: body },
+    associations: [link(contactId, NOTE_TO_CONTACT), ...(deal ? [link(deal.dealId, NOTE_TO_DEAL)] : [])],
+  }).catch((error) => {
+    console.error("[hubspot] could not add the note", error);
+    return null;
   });
-  return true;
+
+  return {
+    contactId,
+    contactCreated,
+    dealId: deal?.dealId ?? null,
+    dealCreated: deal?.dealCreated ?? false,
+    noteId: note?.id ?? null,
+  };
+}
+
+/**
+ * Deletes what a lead added to HubSpot: its note, the deal and contact only if this lead created them and no
+ * other lead still uses them. Deleted records go to HubSpot's recycle bin (restorable for 90 days).
+ * Records already deleted in HubSpot are skipped.
+ */
+export async function deleteFromHubspot(
+  lead: HubspotLink,
+  stillUsed: { contact: boolean; deal: boolean },
+): Promise<string[]> {
+  const token = process.env.HUBSPOT_ACCESS_TOKEN;
+  if (!token) throw new Error("HUBSPOT_ACCESS_TOKEN isn't set, so nothing can be deleted from HubSpot.");
+  const removed: string[] = [];
+  const remove = async (type: "notes" | "deals" | "contacts", id: string, label: string) => {
+    try {
+      await hubspot(`/crm/v3/objects/${type}/${encodeURIComponent(id)}`, token, undefined, "DELETE");
+      removed.push(label);
+    } catch (error) {
+      if (error instanceof HubspotError && error.status === 404) return; // already gone
+      throw error;
+    }
+  };
+  if (lead.noteId) await remove("notes", lead.noteId, "note");
+  if (lead.dealId && lead.dealCreated && !stillUsed.deal) await remove("deals", lead.dealId, "deal");
+  if (lead.contactCreated && !stillUsed.contact) await remove("contacts", lead.contactId, "contact");
+  return removed;
 }

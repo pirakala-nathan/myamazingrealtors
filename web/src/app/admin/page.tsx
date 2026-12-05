@@ -13,8 +13,37 @@ import { GoogleReviewsPanel } from "./google-panel";
 import { ReelsManager } from "./reels-form";
 import { MAX_REELS, getReelsForAdmin } from "@/lib/reels";
 import { ManualListingForm } from "./manual-listing-form";
+import { LeadsList, type LeadRow } from "./leads";
+import { hubspotConfigured } from "@/lib/hubspot";
+import { listSubmissions, type StoredSubmission } from "@/lib/submissions";
 
 export const metadata: Metadata = { title: "Listings" };
+
+const LEADS_SHOWN = 100;
+
+function toLeadRow(s: StoredSubmission): LeadRow {
+  const p = s.property;
+  return {
+    id: s.id,
+    kind: s.kind,
+    received: new Date(s.createdAt).toLocaleString("en-CA", {
+      timeZone: "America/Toronto",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }),
+    name: s.name ?? null,
+    email: s.email,
+    phone: s.phone ?? null,
+    topic: s.topic ?? null,
+    property: p ? `${p.address}, ${p.city}` : null,
+    details: p ? [p.propertyType, p.timeline && `Timeline: ${p.timeline}`].filter(Boolean).join(" · ") || null : null,
+    message: s.message ?? null,
+    marketingConsent: s.marketingConsent?.given ?? false,
+    hubspot: s.hubspot
+      ? { contactCreated: s.hubspot.contactCreated, dealId: s.hubspot.dealId, dealCreated: s.hubspot.dealCreated }
+      : null,
+  };
+}
 
 async function Dashboard({ searchParams }: { searchParams: PageProps<"/admin">["searchParams"] }) {
   await requireAdmin();
@@ -22,6 +51,7 @@ async function Dashboard({ searchParams }: { searchParams: PageProps<"/admin">["
   const googleResult = (await searchParams).google;
   const reels = await getReelsForAdmin();
   const usingSample = !process.env.PROPTX_TOKEN;
+  const leads = (await listSubmissions(LEADS_SHOWN)).map(toLeadRow);
 
   return (
     <div className="flex flex-col gap-10">
@@ -43,6 +73,18 @@ async function Dashboard({ searchParams }: { searchParams: PageProps<"/admin">["
           you can try the pages. Add <code>PROPTX_TOKEN</code> to pull real listings.
         </p>
       )}
+
+      <section className="flex flex-col gap-4 border border-cloud-300 bg-mist-50 p-6 md:p-8">
+        <h2 className="font-display text-3xl font-semibold">
+          New leads{leads.length > 0 && ` (${leads.length}${leads.length === LEADS_SHOWN ? "+" : ""})`}
+        </h2>
+        <p className="text-body">
+          Messages and home evaluation requests from the website, newest first
+          {hubspotConfigured() ? ", also sent to HubSpot" : ""}. Remove spam or test leads here; that also deletes
+          what they added to HubSpot.
+        </p>
+        <LeadsList leads={leads} />
+      </section>
 
       <GoogleReviewsPanel result={typeof googleResult === "string" ? googleResult : undefined} />
 
